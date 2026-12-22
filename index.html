@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SnapCode — OCR to Instant Barcode</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Font: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+
+  <!-- Tesseract.js for client-side OCR -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <!-- JsBarcode for 1D Barcodes -->
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+
+  <!-- QRCode.js for QR Codes -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* Subtle scanning laser animation inside viewfinder */
+    @keyframes scanLine {
+      0% { top: 8%; opacity: 0.2; }
+      50% { top: 88%; opacity: 1; }
+      100% { top: 8%; opacity: 0.2; }
+    }
+    .animate-scan {
+      animation: scanLine 2.4s ease-in-out infinite;
+    }
+
+    /* Hide scrollbars cleanly where needed */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    /* Ensure barcode SVG/canvas scales nicely inside card */
+    #barcode-svg {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+    #qrcode-container img,
+    #qrcode-container canvas {
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto !important;
+    }
+    #fs-barcode-target svg,
+    #fs-barcode-target img,
+    #fs-barcode-target canvas {
+      max-width: 92vw;
+      max-height: 60vh;
+      margin: 0 auto;
+    }
+
+    /* Smooth tap highlights */
+    button {
+      -webkit-tap-highlight-color: transparent;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans min-h-screen flex flex-col selection:bg-indigo-500/30">
+
+  <!-- Top App Header -->
+  <header class="sticky top-0 z-30 bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80">
+    <div class="max-w-2xl mx-auto px-4 h-14 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-indigo-500/20">
+          <!-- Barcode logo icon -->
+          <svg class="w-4.5 h-4.5 text-slate-950" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+            <path d="M4 6v12M8 6v12M11 6v12M15 6v12M19 6v12"/>
+          </svg>
+        </div>
+        <div class="leading-tight">
+          <h1 class="text-sm font-bold tracking-tight text-white">SnapCode</h1>
+          <p class="text-[11px] text-slate-400">OCR to Instant Barcode</p>
+        </div>
+      </div>
+
+      <!-- Step Indicator Tabs -->
+      <nav class="flex items-center bg-slate-900 p-1 rounded-xl border border-slate-800" aria-label="Workflow steps">
+        <button id="tab-scan" onclick="switchTab('scan')" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all bg-indigo-600 text-white shadow-sm">
+          Scan
+        </button>
+        <button id="tab-select" onclick="switchTab('select')" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all text-slate-400 hover:text-slate-200">
+          Select
+        </button>
+        <button id="tab-barcode" onclick="switchTab('barcode')" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all text-slate-400 hover:text-slate-200">
+          Barcode
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="flex-1 max-w-2xl w-full mx-auto px-4 py-4 flex flex-col gap-4">
+
+    <!-- ==================== VIEW 1: CAMERA SCANNER ==================== -->
+    <section id="view-scan" class="flex flex-col gap-4">
+
+      <!-- Camera Viewport Card -->
+      <div class="relative w-full aspect-[3/4] sm:aspect-[4/3] bg-slate-900 rounded-3xl overflow-hidden border border-slate-800 shadow-2xl">
+        <!-- Live Video Stream -->
+        <video id="camera-video" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
+
+        <!-- Frozen Snapshot / Uploaded Image Preview during OCR -->
+        <canvas id="capture-canvas" class="w-full h-full object-contain bg-slate-950 hidden"></canvas>
+
+        <!-- Camera Fallback / Initial State -->
+        <div id="camera-placeholder" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-900/95">
+          <div class="w-16 h-16 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center mb-4">
+            <svg class="w-8 h-8 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </div>
+          <h2 id="camera-status-title" class="text-base font-semibold text-white mb-1">Camera Ready</h2>
+          <p id="camera-status-desc" class="text-xs text-slate-400 max-w-xs mb-5">
+            Allow camera access to scan labels, receipts, tracking numbers, or upload a photo.
+          </p>
+          <div class="flex flex-wrap items-center justify-center gap-2.5">
+            <button onclick="startCamera()" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-sm font-medium text-white transition shadow-lg shadow-indigo-600/25">
+              Start Camera
+            </button>
+            <label class="cursor-pointer px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-sm font-medium text-slate-200 border border-slate-700 transition">
+              Upload Image
+              <input id="file-input-fallback" type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event)" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Viewfinder Overlay (shown when camera is live) -->
+        <div id="viewfinder-overlay" class="absolute inset-0 pointer-events-none hidden flex-col items-center justify-center">
+          <!-- Semi-transparent outer frame effect via box-shadow -->
+          <div class="relative w-[82%] h-[42%] rounded-2xl border-2 border-white/25 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] overflow-hidden">
+            <!-- Corner Brackets -->
+            <div class="absolute top-0 left-0 w-7 h-7 border-t-4 border-l-4 border-cyan-400 rounded-tl-xl"></div>
+            <div class="absolute top-0 right-0 w-7 h-7 border-t-4 border-r-4 border-cyan-400 rounded-tr-xl"></div>
+            <div class="absolute bottom-0 left-0 w-7 h-7 border-b-4 border-l-4 border-cyan-400 rounded-bl-xl"></div>
+            <div class="absolute bottom-0 right-0 w-7 h-7 border-b-4 border-r-4 border-cyan-400 rounded-br-xl"></div>
+            <!-- Scanning Laser Line -->
+            <div class="animate-scan absolute left-3 right-3 h-0.5 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_12px_#22d3ee]"></div>
+          </div>
+          <p class="mt-4 px-3 py-1 rounded-full bg-slate-950/70 backdrop-blur text-[11px] font-medium text-slate-200 border border-white/10">
+            Align numbers or codes inside the frame
+          </p>
+        </div>
+
+        <!-- Floating Top Camera Controls (Torch & Switch Camera) -->
+        <div id="camera-top-controls" class="absolute top-3 right-3 flex items-center gap-2 z-10 hidden">
+          <button id="btn-torch" onclick="toggleTorch()" title="Toggle Flashlight" class="hidden w-10 h-10 rounded-full bg-slate-950/65 backdrop-blur border border-white/15 text-slate-200 flex items-center justify-center active:scale-90 transition">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+          </button>
+          <button id="btn-switch-cam" onclick="switchCamera()" title="Switch Camera" class="hidden w-10 h-10 rounded-full bg-slate-950/65 backdrop-blur border border-white/15 text-slate-200 flex items-center justify-center active:scale-90 transition">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- OCR Processing Progress Overlay -->
+        <div id="ocr-progress-overlay" class="absolute inset-0 bg-slate-950/80 backdrop-blur-sm hidden flex-col items-center justify-center p-6 z-20">
+          <div class="w-12 h-12 rounded-full border-4 border-slate-700 border-t-cyan-400 animate-spin mb-4"></div>
+          <p id="ocr-status-text" class="text-sm font-semibold text-white mb-1">Reading text & codes…</p>
+          <p id="ocr-sub-text" class="text-xs text-slate-400 mb-4">Initializing OCR engine</p>
+          <div class="w-full max-w-xs h-2 bg-slate-800 rounded-full overflow-hidden">
+            <div id="ocr-progress-bar" class="h-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-200" style="width: 5%;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Primary Scanner Action Bar -->
+      <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+        <!-- Upload Photo Button -->
+        <label class="cursor-pointer flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 border border-slate-800 text-sm font-medium text-slate-200 transition">
+          <svg class="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+          </svg>
+          <span>Upload</span>
+          <input id="file-input-main" type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event)" />
+        </label>
+
+        <!-- Main Capture & Read Shutter Button -->
+        <button id="btn-capture" onclick="captureAndRead()" class="w-16 h-16 rounded-full bg-white text-slate-950 p-1 shadow-xl shadow-indigo-500/20 active:scale-90 transition flex items-center justify-center ring-4 ring-indigo-500/40" title="Capture & Read">
+          <div class="w-full h-full rounded-full border-2 border-slate-950/20 flex items-center justify-center">
+            <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+              <circle cx="12" cy="13" r="3" />
+            </svg>
+          </div>
+        </button>
+
+        <!-- Quick Manual Entry Shortcut -->
+        <button onclick="switchTab('barcode')" class="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 border border-slate-800 text-sm font-medium text-slate-200 transition">
+          <svg class="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+          </svg>
+          <span>Type</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: SELECT DETECTED CODE ==================== -->
+    <section id="view-select" class="hidden flex-col gap-4">
+      <div class="bg-slate-900 rounded-3xl p-5 border border-slate-800 shadow-xl">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h2 class="text-base font-semibold text-white">Detected Codes & Numbers</h2>
+            <p class="text-xs text-slate-400">Tap any item below to generate its barcode instantly.</p>
+          </div>
+          <button onclick="rescanFromSelect()" class="text-xs font-medium text-cyan-400 hover:text-cyan-300 px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/20">
+            Scan Again
+          </button>
+        </div>
+
+        <!-- Candidate Code Chips Container -->
+        <div id="candidates-container" class="flex flex-wrap gap-2.5 my-3 min-h-[56px]">
+          <p class="text-xs text-slate-500 italic py-2">No codes scanned yet. Capture an image or upload a photo to extract numbers.</p>
+        </div>
+      </div>
+
+      <!-- Raw OCR Text Drawer -->
+      <div class="bg-slate-900 rounded-3xl p-5 border border-slate-800">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Raw OCR Output</h3>
+          <button onclick="useRawTextSelection()" class="text-[11px] font-medium text-indigo-400 hover:text-indigo-300">
+            Use Custom Selection
+          </button>
+        </div>
+        <textarea id="raw-ocr-text" rows="5" placeholder="Extracted text will appear here. You can highlight or edit any text..." class="w-full rounded-2xl bg-slate-950 border border-slate-800 p-3 text-xs font-mono text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"></textarea>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: INSTANT BARCODE GENERATOR ==================== -->
+    <section id="view-barcode" class="hidden flex-col gap-4">
+
+      <!-- Input / Edit Selected Code -->
+      <div class="bg-slate-900 rounded-3xl p-4 border border-slate-800 shadow-lg">
+        <label for="barcode-input" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+          Selected Code / Number (Editable)
+        </label>
+        <div class="flex items-center gap-2">
+          <input
+            id="barcode-input"
+            type="text"
+            value="123456789012"
+            placeholder="Enter or paste code…"
+            oninput="renderBarcode()"
+            class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-base font-mono font-semibold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <button onclick="clearBarcodeInput()" title="Clear" class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Format Selector Pills -->
+        <div class="mt-3">
+          <span class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Barcode Format</span>
+          <div id="format-pills" class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            <button data-format="CODE128" onclick="setFormat('CODE128')" class="fmt-btn shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white border border-indigo-500 transition">CODE128</button>
+            <button data-format="QR" onclick="setFormat('QR')" class="fmt-btn shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">QR Code</button>
+            <button data-format="EAN13" onclick="setFormat('EAN13')" class="fmt-btn shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">EAN-13</button>
+            <button data-format="UPC" onclick="setFormat('UPC')" class="fmt-btn shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">UPC-A</button>
+            <button data-format="CODE39" onclick="setFormat('CODE39')" class="fmt-btn shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">CODE39</button>
+            <button data-format="ITF" onclick="setFormat('ITF')" class="fmt-btn shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">ITF</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- High-Contrast White Scannable Barcode Card -->
+      <div class="bg-white rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col items-center justify-center min-h-[220px] relative">
+        <div id="barcode-render-wrapper" class="w-full flex flex-col items-center justify-center">
+          <svg id="barcode-svg"></svg>
+          <div id="qrcode-container" class="hidden flex-col items-center justify-center"></div>
+          <p id="qr-caption" class="hidden mt-3 font-mono text-sm font-semibold text-slate-900 break-all text-center"></p>
+        </div>
+
+        <!-- Graceful Validation Error Banner -->
+        <div id="barcode-error" class="hidden w-full text-center py-4 px-2">
+          <div class="w-10 h-10 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-2">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </div>
+          <p id="barcode-error-msg" class="text-sm font-medium text-slate-800 mb-3"></p>
+          <button onclick="setFormat('CODE128')" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition shadow">
+            Switch to CODE128 (Recommended)
+          </button>
+        </div>
+      </div>
+
+      <!-- Barcode Action Buttons Grid -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <button onclick="openFullscreenScan()" class="flex items-center justify-center gap-2 py-3 px-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-semibold transition shadow-lg shadow-indigo-600/20">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+          </svg>
+          <span>Fullscreen</span>
+        </button>
+
+        <button onclick="downloadBarcodePNG()" class="flex items-center justify-center gap-2 py-3 px-3 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-slate-100 border border-slate-800 text-xs font-semibold transition">
+          <svg class="w-4 h-4 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          <span>Download PNG</span>
+        </button>
+
+        <button onclick="copyCode()" class="flex items-center justify-center gap-2 py-3 px-3 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-slate-100 border border-slate-800 text-xs font-semibold transition">
+          <svg class="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+          <span>Copy Code</span>
+        </button>
+
+        <button onclick="rescanFromSelect()" class="flex items-center justify-center gap-2 py-3 px-3 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-slate-100 border border-slate-800 text-xs font-semibold transition">
+          <svg class="w-4 h-4 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+          </svg>
+          <span>Scan Again</span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Fullscreen High-Brightness Scan Mode Modal -->
+  <div id="fullscreen-modal" class="fixed inset-0 z-50 bg-white hidden flex-col items-center justify-center p-6">
+    <button onclick="closeFullscreenScan()" class="fixed top-5 right-5 px-4 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-lg active:scale-95 transition">
+      Close ✕
+    </button>
+    <p class="text-xs font-semibold uppercase tracking-widest text-slate-400 mb-6" id="fs-format-label">CODE128</p>
+    <div id="fs-barcode-target" class="w-full flex flex-col items-center justify-center"></div>
+    <p id="fs-code-text" class="mt-6 font-mono text-lg sm:text-xl font-bold text-slate-900 tracking-wider break-all text-center"></p>
+    <p class="mt-3 text-[11px] text-slate-400">Hold screen steady for laser or camera scanners</p>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-slate-800 border border-slate-700 text-white text-xs font-medium shadow-2xl opacity-0 pointer-events-none transition-opacity duration-200">
+    Message
+  </div>
+
+  <script>
+    /* =====================================================================
+       Application State
+    ===================================================================== */
+    let currentStream = null;
+    let currentFacingMode = 'environment'; // Default to rear camera
+    let torchEnabled = false;
+    let currentFormat = 'CODE128';
+    let videoDevices = [];
+    let ocrWorker = null;
+
+    /* =====================================================================
+       UI Navigation & Toast Helpers
+    ===================================================================== */
+    function switchTab(tab) {
+      const views = ['scan', 'select', 'barcode'];
+      views.forEach(v => {
+        const el = document.getElementById(`view-${v}`);
+        const btn = document.getElementById(`tab-${v}`);
+        if (v === tab) {
+          el.classList.remove('hidden');
+          el.classList.add('flex');
+          btn.classList.add('bg-indigo-600', 'text-white', 'shadow-sm');
+          btn.classList.remove('text-slate-400', 'hover:text-slate-200');
+        } else {
+          el.classList.add('hidden');
+          el.classList.remove('flex');
+          btn.classList.remove('bg-indigo-600', 'text-white', 'shadow-sm');
+          btn.classList.add('text-slate-400', 'hover:text-slate-200');
+        }
+      });
+
+      if (tab === 'barcode') {
+        renderBarcode();
+      }
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.classList.remove('opacity-0');
+      toast.classList.add('opacity-100');
+      clearTimeout(toast._timer);
+      toast._timer = setTimeout(() => {
+        toast.classList.remove('opacity-100');
+        toast.classList.add('opacity-0');
+      }, 2200);
+    }
+
+    /* =====================================================================
+       Camera Management (Rear default, Switch Camera, Torch/Flashlight)
+    ===================================================================== */
+    async function startCamera(facing = currentFacingMode) {
+      stopCamera();
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        updateCameraError('Camera API unavailable', 'Use the Upload Image button to scan a photo.');
+        return;
+      }
+
+      try {
+        const constraints = {
+          video: {
+            facingMode: { ideal: facing },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 }
+          },
+          audio: false
+        };
+
+        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+        currentFacingMode = facing;
+
+        const video = document.getElementById('camera-video');
+        const canvas = document.getElementById('capture-canvas');
+        const placeholder = document.getElementById('camera-placeholder');
+        const overlay = document.getElementById('viewfinder-overlay');
+        const topControls = document.getElementById('camera-top-controls');
+
+        video.srcObject = currentStream;
+        video.classList.remove('hidden');
+        canvas.classList.add('hidden');
+        placeholder.classList.add('hidden');
+        overlay.classList.remove('hidden');
+        overlay.classList.add('flex');
+        topControls.classList.remove('hidden');
+
+        // Detect torch support
+        const track = currentStream.getVideoTracks()[0];
+        const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+        const torchBtn = document.getElementById('btn-torch');
+        torchEnabled = false;
+        if (capabilities.torch) {
+          torchBtn.classList.remove('hidden');
+          torchBtn.classList.remove('text-yellow-300', 'border-yellow-400/50');
+        } else {
+          torchBtn.classList.add('hidden');
+        }
+
+        // Detect multiple cameras for switch button
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        videoDevices = devices.filter(d => d.kind === 'videoinput');
+        const switchBtn = document.getElementById('btn-switch-cam');
+        if (videoDevices.length > 1) {
+          switchBtn.classList.remove('hidden');
+        } else {
+          switchBtn.classList.add('hidden');
+        }
+      } catch (err) {
+        console.error('Camera error:', err);
+        updateCameraError('Camera access denied or unavailable', 'Grant camera permission in your browser, or upload an image instead.');
+      }
+    }
+
+    function stopCamera() {
+      if (currentStream) {
+        currentStream.getTracks().forEach(t => t.stop());
+        currentStream = null;
+      }
+    }
+
+    function updateCameraError(title, desc) {
+      document.getElementById('camera-status-title').textContent = title;
+      document.getElementById('camera-status-desc').textContent = desc;
+      document.getElementById('camera-placeholder').classList.remove('hidden');
+      document.getElementById('camera-video').classList.add('hidden');
+      document.getElementById('viewfinder-overlay').classList.add('hidden');
+      document.getElementById('camera-top-controls').classList.add('hidden');
+    }
+
+    async function switchCamera() {
+      const next = currentFacingMode === 'environment' ? 'user' : 'environment';
+      await startCamera(next);
+      showToast(next === 'environment' ? 'Rear camera' : 'Front camera');
+    }
+
+    async function toggleTorch() {
+      if (!currentStream) return;
+      const track = currentStream.getVideoTracks()[0];
+      if (!track) return;
+      try {
+        torchEnabled = !torchEnabled;
+        await track.applyConstraints({ advanced: [{ torch: torchEnabled }] });
+        const btn = document.getElementById('btn-torch');
+        if (torchEnabled) {
+          btn.classList.add('text-yellow-300', 'border-yellow-400/50', 'bg-yellow-500/20');
+        } else {
+          btn.classList.remove('text-yellow-300', 'border-yellow-400/50', 'bg-yellow-500/20');
+        }
+      } catch (e) {
+        showToast('Torch not supported on this lens');
+      }
+    }
+
+    function rescanFromSelect() {
+      switchTab('scan');
+      if (!currentStream) {
+        startCamera();
+      } else {
+        document.getElementById('camera-video').classList.remove('hidden');
+        document.getElementById('capture-canvas').classList.add('hidden');
+        document.getElementById('viewfinder-overlay').classList.remove('hidden');
+        document.getElementById('viewfinder-overlay').classList.add('flex');
+      }
+    }
+
+    /* =====================================================================
+       Capture Frame & Image Upload -> OCR Pipeline
+    ===================================================================== */
+    function captureAndRead() {
+      const video = document.getElementById('camera-video');
+      if (!currentStream || video.classList.contains('hidden')) {
+        startCamera();
+        return;
+      }
+
+      const canvas = document.getElementById('capture-canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      // Show frozen snapshot
+      video.classList.add('hidden');
+      document.getElementById('viewfinder-overlay').classList.add('hidden');
+      canvas.classList.remove('hidden');
+
+      runOCR(canvas);
+    }
+
+    function handleImageUpload(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const img = new Image();
+        img.onload = function() {
+          const canvas = document.getElementById('capture-canvas');
+          // Cap large images for faster OCR on mobile
+          const maxDim = 1600;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+          }
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+
+          // Display uploaded image in scanner box
+          document.getElementById('camera-placeholder').classList.add('hidden');
+          document.getElementById('camera-video').classList.add('hidden');
+          document.getElementById('viewfinder-overlay').classList.add('hidden');
+          canvas.classList.remove('hidden');
+
+          runOCR(canvas);
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+      event.target.value = '';
+    }
+
+    async function runOCR(sourceCanvas) {
+      const overlay = document.getElementById('ocr-progress-overlay');
+      const statusText = document.getElementById('ocr-status-text');
+      const subText = document.getElementById('ocr-sub-text');
+      const progressBar = document.getElementById('ocr-progress-bar');
+
+      overlay.classList.remove('hidden');
+      overlay.classList.add('flex');
+      progressBar.style.width = '5%';
+      statusText.textContent = 'Analyzing image…';
+      subText.textContent = 'Loading OCR model';
+
+      try {
+        const result = await Tesseract.recognize(sourceCanvas, 'eng', {
+          logger: m => {
+            if (m.status) {
+              subText.textContent = m.status.charAt(0).toUpperCase() + m.status.slice(1);
+            }
+            if (typeof m.progress === 'number') {
+              const pct = Math.max(5, Math.round(m.progress * 100));
+              progressBar.style.width = pct + '%';
+            }
+          }
+        });
+
+        const text = (result.data && result.data.text) ? result.data.text.trim() : '';
+        document.getElementById('raw-ocr-text').value = text;
+
+        const candidates = extractCandidates(text);
+        renderCandidates(candidates);
+
+        overlay.classList.add('hidden');
+        overlay.classList.remove('flex');
+        switchTab('select');
+
+        if (candidates.length > 0) {
+          showToast(`Found ${candidates.length} code${candidates.length === 1 ? '' : 's'}`);
+        } else {
+          showToast('No clear codes found — check raw text');
+        }
+      } catch (err) {
+        console.error('OCR Error:', err);
+        overlay.classList.add('hidden');
+        overlay.classList.remove('flex');
+        showToast('OCR failed — try clearer lighting');
+      }
+    }
+
+    /* =====================================================================
+       Smart Extraction of Numbers, Serials, Tracking & Alphanumeric Codes
+    ===================================================================== */
+    function extractCandidates(rawText) {
+      if (!rawText) return [];
+
+      const seen = new Set();
+      const results = [];
+
+      // Normalize common OCR line artifacts
+      const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+      const addCandidate = (val, score) => {
+        const cleaned = val.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
+        if (cleaned.length < 3) return;
+        if (seen.has(cleaned)) return;
+        seen.add(cleaned);
+        results.push({ value: cleaned, score });
+      };
+
+      for (const line of lines) {
+        // 1. Match dense numeric sequences with optional spaces/hyphens (e.g., 1234 5678 9012, 036000-291452)
+        const spacedDigits = line.match(/\b\d[\d\s\-]{4,}\d\b/g) || [];
+        for (const match of spacedDigits) {
+          const compact = match.replace(/[\s\-]/g, '');
+          if (compact.length >= 6) {
+            addCandidate(compact, 3);
+          }
+        }
+
+        // 2. Match individual tokens (serials, SKUs, tracking codes, UPC/EAN, etc.)
+        const tokens = line.split(/[\s,;:|/\\()[\]{}]+/);
+        for (const tok of tokens) {
+          const t = tok.replace(/^[^A-Za-z0-9\-_]+|[^A-Za-z0-9\-_]+$/g, '');
+          if (t.length < 3) continue;
+
+          const hasDigit = /\d/.test(t);
+          const isPureDigits = /^\d+$/.test(t);
+          const isAlnumCode = hasDigit && /^[A-Za-z0-9\-_]+$/.test(t);
+
+          if (isPureDigits) {
+            // Prioritize standard barcode lengths (8, 12, 13, 14) or 4+ digits
+            const bonus = [8, 12, 13, 14].includes(t.length) ? 4 : 2;
+            addCandidate(t, bonus);
+          } else if (isAlnumCode && t.length >= 4) {
+            addCandidate(t, 2);
+          }
+        }
+      }
+
+      // Sort: highest score first, then longer codes first
+      results.sort((a, b) => (b.score - a.score) || (b.value.length - a.value.length));
+      return results.slice(0, 24).map(r => r.value);
+    }
+
+    function renderCandidates(candidates) {
+      const container = document.getElementById('candidates-container');
+      container.innerHTML = '';
+
+      if (!candidates.length) {
+        container.innerHTML = '<p class="text-xs text-slate-400 py-2">No distinct codes detected. Try editing the raw OCR text below or scanning closer.</p>';
+        return;
+      }
+
+      candidates.forEach(code => {
+        const btn = document.createElement('button');
+        btn.className = 'px-4 py-3 rounded-2xl bg-slate-950 hover:bg-indigo-600/20 border border-slate-700 hover:border-indigo-500 active:scale-95 text-sm font-mono font-semibold text-white transition flex items-center gap-2 shadow-sm';
+        btn.innerHTML = `
+          <span>${escapeHtml(code)}</span>
+          <svg class="w-4 h-4 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+          </svg>
+        `;
+        btn.onclick = () => selectCode(code);
+        container.appendChild(btn);
+      });
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[m]));
+    }
+
+    function selectCode(code) {
+      document.getElementById('barcode-input').value = code;
+      switchTab('barcode');
+      renderBarcode();
+    }
+
+    function useRawTextSelection() {
+      const textarea = document.getElementById('raw-ocr-text');
+      const selected = textarea.value.substring(textarea.selectionStart, textarea.selectionEnd).trim();
+      const val = selected || textarea.value.trim().split(/\s+/)[0] || '';
+      if (!val) {
+        showToast('No text to select');
+        return;
+      }
+      selectCode(val);
+    }
+
+    /* =====================================================================
+       Barcode & QR Code Generator
+    ===================================================================== */
+    function setFormat(fmt) {
+      currentFormat = fmt;
+      document.querySelectorAll('.fmt-btn').forEach(btn => {
+        if (btn.dataset.format === fmt) {
+          btn.classList.add('bg-indigo-600', 'text-white', 'border-indigo-500');
+          btn.classList.remove('bg-slate-800', 'text-slate-300', 'border-slate-700');
+        } else {
+          btn.classList.remove('bg-indigo-600', 'text-white', 'border-indigo-500');
+          btn.classList.add('bg-slate-800', 'text-slate-300', 'border-slate-700');
+        }
+      });
+      renderBarcode();
+    }
+
+    function clearBarcodeInput() {
+      const input = document.getElementById('barcode-input');
+      input.value = '';
+      input.focus();
+      renderBarcode();
+    }
+
+    function renderBarcode() {
+      const value = document.getElementById('barcode-input').value.trim();
+      const svg = document.getElementById('barcode-svg');
+      const qrContainer = document.getElementById('qrcode-container');
+      const qrCaption = document.getElementById('qr-caption');
+      const errBox = document.getElementById('barcode-error');
+      const errMsg = document.getElementById('barcode-error-msg');
+      const wrapper = document.getElementById('barcode-render-wrapper');
+
+      errBox.classList.add('hidden');
+      wrapper.classList.remove('hidden');
+
+      if (!value) {
+        svg.classList.add('hidden');
+        qrContainer.classList.add('hidden');
+        qrCaption.classList.add('hidden');
+        errBox.classList.remove('hidden');
+        wrapper.classList.add('hidden');
+        errMsg.textContent = 'Enter a code or scan an image to generate a barcode.';
+        return;
+      }
+
+      if (currentFormat === 'QR') {
+        svg.classList.add('hidden');
+        qrContainer.classList.remove('hidden');
+        qrContainer.classList.add('flex');
+        qrCaption.classList.remove('hidden');
+        qrContainer.innerHTML = '';
+        try {
+          new QRCode(qrContainer, {
+            text: value,
+            width: 220,
+            height: 220,
+            colorDark: '#000000',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M
+          });
+          qrCaption.textContent = value;
+        } catch (e) {
+          wrapper.classList.add('hidden');
+          errBox.classList.remove('hidden');
+          errMsg.textContent = 'Could not generate QR code for this value.';
+        }
+        return;
+      }
+
+      // 1D Barcode via JsBarcode
+      qrContainer.classList.add('hidden');
+      qrContainer.classList.remove('flex');
+      qrCaption.classList.add('hidden');
+      svg.classList.remove('hidden');
+
+      try {
+        JsBarcode(svg, value, {
+          format: currentFormat,
+          lineColor: '#000000',
+          background: '#ffffff',
+          width: 2.5,
+          height: 95,
+          displayValue: true,
+          font: 'JetBrains Mono',
+          fontSize: 16,
+          margin: 10
+        });
+      } catch (err) {
+        svg.classList.add('hidden');
+        wrapper.classList.add('hidden');
+        errBox.classList.remove('hidden');
+        errMsg.textContent = `"${value}" is not valid for ${currentFormat}. Try CODE128, which accepts any alphanumeric code.`;
+      }
+    }
+
+    /* =====================================================================
+       Actions: Fullscreen Scan, Download PNG, Copy Code
+    ===================================================================== */
+    function openFullscreenScan() {
+      const value = document.getElementById('barcode-input').value.trim();
+      if (!value) {
+        showToast('Enter a code first');
+        return;
+      }
+
+      const modal = document.getElementById('fullscreen-modal');
+      const target = document.getElementById('fs-barcode-target');
+      document.getElementById('fs-format-label').textContent = currentFormat;
+      document.getElementById('fs-code-text').textContent = value;
+      target.innerHTML = '';
+
+      if (currentFormat === 'QR') {
+        const div = document.createElement('div');
+        target.appendChild(div);
+        new QRCode(div, {
+          text: value,
+          width: Math.min(window.innerWidth * 0.72, 340),
+          height: Math.min(window.innerWidth * 0.72, 340),
+          colorDark: '#000000',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      } else {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        target.appendChild(svg);
+        try {
+          JsBarcode(svg, value, {
+            format: currentFormat,
+            lineColor: '#000000',
+            background: '#ffffff',
+            width: 3,
+            height: 140,
+            displayValue: false,
+            margin: 12
+          });
+        } catch (e) {
+          showToast('Invalid code for selected format');
+          return;
+        }
+      }
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeFullscreenScan() {
+      const modal = document.getElementById('fullscreen-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function downloadBarcodePNG() {
+      const value = document.getElementById('barcode-input').value.trim();
+      if (!value) {
+        showToast('Nothing to download');
+        return;
+      }
+
+      const fileName = `snapcode-${currentFormat.toLowerCase()}-${value.replace(/[^a-zA-Z0-9_-]/g, '')}.png`;
+
+      if (currentFormat === 'QR') {
+        const qrCanvas = document.querySelector('#qrcode-container canvas');
+        const qrImg = document.querySelector('#qrcode-container img');
+        const url = qrCanvas ? qrCanvas.toDataURL('image/png') : (qrImg ? qrImg.src : null);
+        if (!url) return showToast('Generate a valid QR code first');
+        triggerDownload(url, fileName);
+        return;
+      }
+
+      const svg = document.getElementById('barcode-svg');
+      if (svg.classList.contains('hidden')) {
+        showToast('Fix the barcode error before downloading');
+        return;
+      }
+
+      const svgData = new XMLSerializer().serializeToString(svg);
+      const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+      const img = new Image();
+      img.onload = function() {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width * 2;
+        canvas.height = img.height * 2;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        triggerDownload(canvas.toDataURL('image/png'), fileName);
+      };
+      img.src = url;
+    }
+
+    function triggerDownload(dataUrl, fileName) {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast('PNG downloaded');
+    }
+
+    function copyCode() {
+      const input = document.getElementById('barcode-input');
+      const val = input.value.trim();
+      if (!val) return showToast('Nothing to copy');
+
+      // Use execCommand('copy') for broad iframe/mobile compatibility
+      const temp = document.createElement('textarea');
+      temp.value = val;
+      document.body.appendChild(temp);
+      temp.select();
+      try {
+        document.execCommand('copy');
+        showToast('Copied to clipboard');
+      } catch (e) {
+        showToast('Copy failed');
+      }
+      document.body.removeChild(temp);
+    }
+
+    /* =====================================================================
+       Initialize on Load
+    ===================================================================== */
+    window.addEventListener('DOMContentLoaded', () => {
+      renderBarcode();
+    });
+  </script>
+</body>
+</html>
